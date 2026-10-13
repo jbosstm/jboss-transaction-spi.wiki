@@ -1,0 +1,138 @@
+:note-caption: :information_source:
+:tip-caption: :bulb:
+:warning-caption: :warning:
+
+= JBoss Transaction SPI release procedure
+
+This page provides all instructions to release `jboss-transaction-spi` from its `main` branch.
+
+== Intro
+
+The `jboss-transaction-spi` release procedure is semi-automated.
+It is expected to be run "manually" on a local machine.
+Most steps are automated by the shell scripts https://github.com/jbosstm/jboss-transaction-spi/blob/main/release.sh[release.sh] and https://github.com/jbosstm/jboss-transaction-spi/blob/main/post-release.sh[post-release.sh].
+`jboss-transaction-spi` is always released from the `main` branch.
+
+WARNING: To release `jboss-transaction-spi`, access to Red Hat's internal systems is needed (e.g. VPN connected, permissions for https://repository.jboss.org/nexus[jboss nexus], etc.).
+
+== Prerequisites
+
+The local environment where the release will take place has to satisfy several prerequisites.
+
+* Ensure that JDK 17 or higher (`java -version`) is used.
+* Ensure that the user running the release script has permissions to push `jboss-transaction-spi` artifacts to https://repository.jboss.org/nexus[https://repository.jboss.org/nexus].
+** Maven's `settings.xml` should have the credentials defined for https://repository.jboss.org/nexus[jboss nexus].
+** To do so, the server with id `jboss-releases-repository` should be defined in `~/.m2/settings.xml`:
++
+[source,xml]
+----
+<settings>
+  <servers>
+    <server>
+      <id>jboss-releases-repository</id>
+      <username>[username for jboss nexus connection]</username>
+      <password>[token for jboss nexus connection]</password>
+    </server>
+  </servers>
+</settings>
+----
+** `username` and `token` can be obtained through https://repository.jboss.org/nexus[Nexus].
+* Ensure that Maven's `settings.xml` includes the following profile so that artifacts are GPG-signed during the release:
++
+[source,xml]
+----
+<settings>
+  <profiles>
+    <profile>
+      <id>release</id>
+      <activation>
+        <property>
+          <name>release</name>
+        </property>
+      </activation>
+      <properties>
+        <gpg.useagent>true</gpg.useagent>
+        <gpg.keyname>...replace with your key's ID...</gpg.keyname>
+      </properties>
+    </profile>
+  </profiles>
+</settings>
+----
+* Ensure that your `.bashrc` includes `export GPG_TTY=$(tty)` (`.zshrc` for macOS).
+** Execute `source ~/.bashrc` in the terminal you will use to run the release script (`source ~/.zshrc` for macOS).
+* The `jboss-transaction-spi` repository where the release will take place should have a `remote` named `upstream` pointing at the canonical repository.
+** When cloning the repository from scratch, run:
++
+[source,sh]
+----
+git clone git@github.com:jbosstm/jboss-transaction-spi.git -o upstream jboss-transaction-spi-release
+----
+** When using an existing repository, run:
++
+[source,sh]
+----
+git remote add upstream git@github.com:jbosstm/jboss-transaction-spi.git; git fetch upstream; git reset --hard upstream/main
+----
+
+== Execute the release script
+
+Unlike the Narayana release process, these scripts operate on the current repository in place: there is no `~/tmp` working directory and no bulk `sed` version rewrite, so the macOS GNU `sed`/`find` requirement does not apply.
+
+Go to the directory where the `jboss-transaction-spi` repository is and run the script:
+
+[source,sh]
+----
+# cd jboss-transaction-spi-release
+./release.sh 8.0.1.Final 8.0.2
+----
+
+* The first argument (`8.0.1.Final`) is the release to be done (most likely the version declared in `pom.xml` without `-SNAPSHOT`, e.g. `8.0.1.Final-SNAPSHOT`).
+* The second argument (`8.0.2`) is the next development version; the script appends `-SNAPSHOT` and updates `pom.xml` accordingly (e.g. `8.0.2-SNAPSHOT`).
+* An optional third argument selects the git remote to release from (default: `origin`).
+Pass `upstream` for the official release.
+
+`release.sh` performs the following steps:
+
+. Verifies the working tree is clean and that the release tag does not already exist.
+. Sets the version in `pom.xml` to the release version, commits, and tags it.
+. Runs `mvn clean deploy -Drelease -DreleaseStaging`, which builds the `-sources` and `-javadoc` jars, GPG-signs all artifacts, and deploys them to the private Nexus staging repository (`narayana-staging`).
+. Sets the version in `pom.xml` to the next development version and commits it.
+
+The script does *not* push anything. The newly released artifacts are not publicly accessible until they are moved from `narayana-staging` to the public Nexus repository, `narayana`.
+
+== Promote or discard the staged artifacts
+
+It is essential to run the Nexus validation job against `narayana-staging` before promoting the artifacts.
+This step ensures that the artifacts meet all Maven Central requirements.
+
+From the release repository directory:
+
+* If the validation job *passes* all checks, move the artifacts to the public `narayana` repository:
++
+[source,sh]
+----
+mvn nxrm3:staging-move -Dnexus.staging.tag=jboss-transaction-spi-8.0.1.Final -DreleaseStaging
+----
+* If the validation job *fails*, delete the staged artifacts:
++
+[source,sh]
+----
+mvn nxrm3:staging-delete -Dnexus.staging.tag=jboss-transaction-spi-8.0.1.Final -DreleaseStaging
+----
+
+After the artifacts have been moved to the `narayana` repository, run the validation job for that repository.
+It is expected to succeed, as the validation for `narayana-staging` has already passed.
+
+== Push the release
+
+Once the artifacts are promoted and validated, push the release commits and the tag:
+
+[source,sh]
+----
+./post-release.sh upstream main
+----
+
+* The first argument is the git remote to push to (default: `origin`). Use `upstream` for the official release.
+* The second argument is the branch to push (default: the current branch).
+
+This pushes the branch and all tags, completing the release.
